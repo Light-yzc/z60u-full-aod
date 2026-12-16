@@ -27,6 +27,13 @@ if (!globalThis.__z60uSensorUiLoaded) {
     globalThis.__z60uSensorUiLoaded = true;
     Java.perform(() => {
         try {
+            try {
+                const JClass = Java.use("java.lang.Class");
+                const JThread = Java.use("java.lang.Thread");
+                const FwmCls = Java.use("com.fingerprint.sensorservice.view.FloatWindowManager").class;
+                JClass.forName("com.fingerprint.sensorservice.view.FloatWindowManager", true, FwmCls.getClassLoader());
+                JThread.sleep(80);
+            } catch (_) {}
             const FloatWindowManager = Java.use("com.fingerprint.sensorservice.view.FloatWindowManager");
             FloatWindowManager.showBlackMaskView.implementation = function () {
                 if (isFullAodEnabled()) {

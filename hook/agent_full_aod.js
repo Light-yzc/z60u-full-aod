@@ -708,15 +708,20 @@ let activeWakeClkBmp = null;
 let activeWakeSeq = 0;
 
 let SharedJsRunnable = null;
+let mainLooperHandler = null;
 const pendingRunnables = new Map();
 
-function postToMainDelayed(fn, delayMs) {
+function ensureMainHandlerRunnable() {
+    if (SharedJsRunnable && mainLooperHandler) return;
     const Handler = Java.use("android.os.Handler");
     const Looper = Java.use("android.os.Looper");
     const Runnable = Java.use("java.lang.Runnable");
     const JSystem = Java.use("java.lang.System");
+    if (!mainLooperHandler) {
+        mainLooperHandler = Java.retain(Handler.$new(Looper.getMainLooper()));
+    }
     if (!SharedJsRunnable) {
-        const clsName = "com.zte.z60u.SharedJsRunnable_v4";
+        const clsName = "com.zte.z60u.SharedJsRunnable_v5";
         SharedJsRunnable = Java.retain(Java.registerClass({
             name: clsName,
             implements: [Runnable],
@@ -732,10 +737,15 @@ function postToMainDelayed(fn, delayMs) {
             }
         }));
     }
+}
+
+function postToMainDelayed(fn, delayMs) {
+    ensureMainHandlerRunnable();
+    const JSystem = Java.use("java.lang.System");
     const inst = SharedJsRunnable.$new();
     const key = JSystem.identityHashCode(inst);
     pendingRunnables.set(key, fn);
-    Handler.$new(Looper.getMainLooper()).postDelayed(inst, delayMs);
+    mainLooperHandler.postDelayed(inst, delayMs);
 }
 
 function removeWakeOverlayImmediate() {
@@ -1544,6 +1554,27 @@ if (!globalThis.__z60uFullAodLoaded_v4) {
     globalThis.__z60uFullAodLoaded_v4 = true;
     Java.perform(() => {
 
+    // Force-initialize target classes & wait 120ms on GumJS worker thread for ART VisiblyInitialized
+    // checkpoint so every target ArtMethod gets its real AOT quickCode -> 0 global libart.so hooks!
+    try {
+        const JClass = Java.use("java.lang.Class");
+        const JThread = Java.use("java.lang.Thread");
+        const AodCls = Java.use("com.android.systemui.doze.AodViewController").class;
+        const cl = AodCls.getClassLoader();
+        const preloadNames = [
+            "com.android.systemui.doze.AodViewController",
+            "com.zte.feature.doze.nubia.style.gif.NubiaAodStyleGif",
+            "com.zte.adapt.mifavor.keyguard.DozeScreenBrightnessAdapt",
+            "com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature",
+            "com.zte.adapt.mifavor.statusbar.CentralSurfacesImplAdapt",
+            "com.zte.adapt.mifavor.keyguard.StatusBarKeyguardViewManagerAdapt"
+        ];
+        for (const cn of preloadNames) {
+            try { JClass.forName(cn, true, cl); } catch (_) {}
+        }
+        JThread.sleep(120);
+    } catch (_) {}
+
     const AodViewController = Java.use("com.android.systemui.doze.AodViewController");
 
     AodViewController.initAodView.overload("android.view.View").implementation = function (view) {
@@ -1956,7 +1987,19 @@ if (!globalThis.__z60uFullAodLoaded_v4) {
         send({ event: "warn", msg: "KgMgrAdapt hook skipped: " + e });
     }
 
+    try {
+        ensureMainHandlerRunnable();
+    } catch (e) {
+        send({ event: "warn", msg: "ensureMainHandlerRunnable preinit failed: " + e });
+    }
     reloadConfigAndPalette();
-    send({ event: "full_aod_v4_ready", font: config.clock_font, variant: config.start_variant });
+    send({
+        event: "full_aod_v5_zero_global_art_ready",
+        font: config.clock_font,
+        variant: config.start_variant,
+        globalArtHooked: Boolean(globalThis.__fridaArtGlobalHooked),
+        aotHookCount: globalThis.__fridaAotHookCount || 0,
+        nonAotHookCount: globalThis.__fridaNonAotHookCount || 0
+    });
     });
 }
