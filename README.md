@@ -34,7 +34,8 @@
 - **🌊 全链路 120Hz 丝滑过渡动画（无色线稿 → 水墨黑白 → 全彩锁屏）**
   - **疾速息屏入场 (`240ms`)**：旁路原厂 `mAodInoutAlphaView` 双重黑幕遮挡与主线程解码开销，`SystemUI:AOD_ANIM` 唤醒锁持有时间从 `1030ms` 降至 **`270ms`**。
   - **息屏无色 → 锁屏全彩两段式饱和度绽放 (`120Hz Hardware Layer`)**：针对 `RM692H0` 退出 `LP1` 时的 `~75ms` 硬件 `nolp` 电压切换窗口精准对齐起播（`+68ms`），开启 GPU `withLayer()` 离屏纹理加速并延后 `SystemUI` 唤醒瞬间的同步全屏高斯模糊抢占；第一阶段由银白线稿显影为 `1:1` 水墨黑白原图，第二阶段在 HWC 硬件合成层将饱和度从 **`0%`（无色黑白）连续晕染至 `100%`（鲜艳全彩锁屏壁纸）**。
-  - **息屏触碰指纹零 HBM 直达彩色锁屏，在锁屏顺滑解锁**：逆向 `com.fingerprint.sensorservice` 与 `msm_drm` HBM 链路证实，息屏直接光学解锁会强制拉起全屏 `Global HBM (DBV=4095)` 与 `Fingerprint_MaskView` 暗色黑纱导致画面发灰与掉帧。现通过双进程协同 Hook 将「息屏触碰指纹」重构为**零 HBM 纯净唤醒至全彩锁屏（完整展现无色→彩色壁纸过渡，状态机保持 `INITIALIZED` 就绪）**，亮屏落定后即可在锁屏无缝按压指纹/人脸解锁。
+  - **息屏光学指纹零黑屏极速解锁**：逆向独立进程 `com.fingerprint.sensorservice`（`FingerprintSensorUi_ZTE.apk`）定位到原厂按压指纹时黑屏校验的真凶——`FloatWindowBlackMaskView`（`Window #12` 全屏纯黑遮罩）与 `SystemUI` 的 `setSensorUIMaskView` / `mLightRevealMaskView` 三重黑幕。现通过双进程协同注入拦截全部三重黑幕（完整保留顶层 `0x100000` 光学 HBM 亮斑与指纹波纹动效），在息屏按压指纹瞬间直接点亮过渡并完成极速解锁；同时对 `frida-java-bridge` 底层 ART `CModule` 引入**无锁 64-bit Bloom + 地址区间快速过滤 (`fast_filter[6]`)**，消除 `SystemUI` 日常下拉通知栏时的 `GMutex` 锁竞争。
+  - **原生系统息屏定时/轻触策略无缝集成**：直接读取原厂 `DozeFeature.getDozeInDisplayTime()` 状态，**100% 同步系统设置（`设置 → 个性化 → 息屏显示`）中的「定时开启」「全天开启」「轻触显示」与「低电量自动关闭」策略**。
   - **双向光学补偿平滑自动亮度 (`420~460ms`)**：针对原厂 `/proc/driver/lcd_aod_bl` 仅支持 3 档离散硬件 DBV（`5 / 1757 / 4094`）引发的突兀亮度跳变，采用「升档预衰减同步爬坡 + 降档软件先暗后切硬件」的双向光学补偿算法，并叠加档内对数精细调光与边界防抖迟滞，全程复用原厂 `1000ms` 光感窗口，**零额外唤醒锁**。
   - **防烧屏微动与变体过渡 (`360ms`)**：每整分钟 `dozeTimeTick` 触发平滑位移、时钟翻页溶解与变体交叉渐变。
 - **🛡️ 双尺度 OLED 防烧屏与老化保护系统**

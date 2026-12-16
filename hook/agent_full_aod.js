@@ -21,7 +21,6 @@ const DEFAULT_CONFIG = {
     clock_roam_max_x: 44,
     clock_roam_min_y: 86,
     clock_roam_max_y: 266,
-    aod_fp_wake_to_lockscreen: true,
     entry_anim_enabled: true,
     entry_anim_ms: 240,
     exit_anim_enabled: true,
@@ -36,8 +35,8 @@ const DEFAULT_CONFIG = {
     clock_bl_alpha_map: { "0": 0.94, "1": 0.86, "2": 0.78 },
     max_temp_tenth_c: 380,
     min_battery_pct: 20,
-    idle_fallback_mins: 60,
-    sleep_hours_enabled: true,
+    idle_fallback_mins: 99999,
+    sleep_hours_enabled: false,
     sleep_start_hour: 1,
     sleep_end_hour: 7,
     aging_proxy_enabled: true,
@@ -831,13 +830,23 @@ function playWakeUpBloomTransition(ctx, forceWake) {
 
         removeWakeOverlayImmediate();
 
+        let isFpWake = false;
+        try {
+            const Feature = Java.use("com.zte.base.Feature");
+            const FpClass = Java.use("com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature");
+            const raw = Feature.get("FINGERPRINT_UNDER_LCD");
+            if (raw) {
+                const fp = Java.cast(raw, FpClass);
+                isFpWake = Boolean(fp.getAodMeetStart());
+            }
+        } catch (_) {}
+
         const seq = ++activeWakeSeq;
-        // Align animation start (+68ms) with BOE RM692H0 LP1->Normal hardware voltage switch (~75-81ms)
-        // so frame #1 after panel illumination has 0% jump, followed by a locked 120Hz 500ms Monochrome->Color bloom!
-        const hwAlignDelayMs = 68;
-        const visibleDur = Math.max(380, config.exit_anim_ms || 520);
-        const stage1Ms = Math.round(visibleDur * 0.31); // ~160ms: Line-art fills into Monochrome B&W photo
-        const stage2Ms = visibleDur - stage1Ms;         // ~360ms: Monochrome B&W photo saturates 0%->100% into Color Lockscreen
+        // Direct AOD fingerprint unlock uses snappy 340ms immediate bloom; normal power/double-tap wake uses +68ms aligned 520ms Monochrome->Color bloom
+        const hwAlignDelayMs = isFpWake ? 0 : 68;
+        const visibleDur = isFpWake ? 340 : Math.max(380, config.exit_anim_ms || 520);
+        const stage1Ms = Math.round(visibleDur * 0.31);
+        const stage2Ms = visibleDur - stage1Ms;
         const effAlpha = getEffectiveAlpha();
         const clkAlpha = getClockAlpha();
         const sx = lastShiftX;
@@ -932,7 +941,7 @@ function playWakeUpBloomTransition(ctx, forceWake) {
         const easeOut = PathInterpolator.$new(0.18, 0.90, 0.30, 1.0);
         const easeColorBloom = PathInterpolator.$new(0.28, 0.0, 0.18, 1.0);
 
-        if (grayIv) {
+        if (grayIv && !isFpWake) {
             // Beat 1 (+68ms -> +228ms): Black veil lifts to reveal 1:1 Monochrome B&W photo inside line-art strokes
             veil.animate()
                 .alpha(0.12)
@@ -1946,41 +1955,6 @@ if (!globalThis.__z60uFullAodLoaded_v4) {
     } catch (e) {
         send({ event: "warn", msg: "KgMgrAdapt hook skipped: " + e });
     }
-
-    // 120Hz Main-Thread Wake De-Jank:
-    // Defer ZTE's +36ms synchronous full-screen blur passes while our Monochrome->Color wake bloom is playing
-    // so RenderThread & MainThread stay locked at 120fps throughout the transition!
-    try {
-        const KgWidget = Java.use("com.zte.feature.keyguardwidget.KeyguardWidgetFeature");
-        let bypassWidgetBlur = false;
-        KgWidget.refreshBlurBackground.overload("int").implementation = function (mode) {
-            if (!bypassWidgetBlur && config.enabled && activeWakeOverlay) {
-                const selfRef = Java.retain(this);
-                postToMainDelayed(() => {
-                    bypassWidgetBlur = true;
-                    try { selfRef.refreshBlurBackground(mode); } catch (_) {} finally { bypassWidgetBlur = false; }
-                }, 480);
-                return;
-            }
-            return this.refreshBlurBackground(mode);
-        };
-    } catch (_) {}
-
-    try {
-        const DynIsland = Java.use("com.zte.feature.dynamicisland.DynamicIslandFeature");
-        let bypassIslandBlur = false;
-        DynIsland.refreshBlurOnWake.implementation = function () {
-            if (!bypassIslandBlur && config.enabled && activeWakeOverlay) {
-                const selfRef = Java.retain(this);
-                postToMainDelayed(() => {
-                    bypassIslandBlur = true;
-                    try { selfRef.refreshBlurOnWake(); } catch (_) {} finally { bypassIslandBlur = false; }
-                }, 480);
-                return;
-            }
-            return this.refreshBlurOnWake();
-        };
-    } catch (_) {}
 
     reloadConfigAndPalette();
     send({ event: "full_aod_v4_ready", font: config.clock_font, variant: config.start_variant });

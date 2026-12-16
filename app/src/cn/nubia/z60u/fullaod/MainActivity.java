@@ -2421,7 +2421,6 @@ public class MainActivity extends Activity {
         o.put("clock_roam_max_x", burnInProtOn ? 44 : 0);
         o.put("clock_roam_min_y", burnInProtOn ? 86 : 98);
         o.put("clock_roam_max_y", burnInProtOn ? 266 : 98);
-        o.put("aod_fp_wake_to_lockscreen", true);
         o.put("entry_anim_enabled", entryAnimOn);
         o.put("entry_anim_ms", 240);
         o.put("exit_anim_enabled", exitBloomOn);
@@ -2436,8 +2435,8 @@ public class MainActivity extends Activity {
         o.put("clock_bl_alpha_map", new JSONObject("{\"0\":0.94,\"1\":0.86,\"2\":0.78}"));
         o.put("max_temp_tenth_c", 380);
         o.put("min_battery_pct", 20);
-        o.put("idle_fallback_mins", 60);
-        o.put("sleep_hours_enabled", burnInProtOn);
+        o.put("idle_fallback_mins", 99999);
+        o.put("sleep_hours_enabled", false);
         o.put("sleep_start_hour", 1);
         o.put("sleep_end_hour", 7);
         o.put("aging_proxy_enabled", burnInProtOn);
