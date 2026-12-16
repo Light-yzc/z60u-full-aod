@@ -1,0 +1,5 @@
+allow untrusted_app ksu unix_stream_socket connectto
+allow untrusted_app_29 ksu unix_stream_socket connectto
+allow untrusted_app_30 ksu unix_stream_socket connectto
+allow untrusted_app_32 ksu unix_stream_socket connectto
+allow untrusted_app_all ksu unix_stream_socket connectto

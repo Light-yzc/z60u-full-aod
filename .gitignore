@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+hook/node_modules/
+*.apk
+*.apk.idsig
+*.keystore
+*.onnx
+*.zip
+ksu_module/bin/frida-inject
+build/
+out/
