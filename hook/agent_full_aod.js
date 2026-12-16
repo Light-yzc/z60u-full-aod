@@ -640,12 +640,7 @@ let activeWakeWpIv = null;
 let activeWakeClkIv = null;
 let activeWakeWpBmp = null;
 let activeWakeClkBmp = null;
-let activeWakeIsFpHold = false;
 let activeWakeSeq = 0;
-
-let aodFpSession = false;
-let aodFpStartMs = 0;
-let suppressedPanelView = null;
 
 let SharedJsRunnable = null;
 const pendingRunnables = new Map();
@@ -677,67 +672,6 @@ function postToMainDelayed(fn, delayMs) {
     Handler.$new(Looper.getMainLooper()).postDelayed(inst, delayMs);
 }
 
-function getFpFeature() {
-    try {
-        const Feature = Java.use("com.zte.base.Feature");
-        const FpClass = Java.use("com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature");
-        const raw = Feature.get("FINGERPRINT_UNDER_LCD");
-        return raw ? Java.cast(raw, FpClass) : null;
-    } catch (_) {
-        return null;
-    }
-}
-
-function isAodFingerprintPreWake() {
-    if (aodFpSession && (Date.now() - aodFpStartMs) < 1800) {
-        return true;
-    }
-    try {
-        const fp = getFpFeature();
-        if (fp && (fp.getAodMeetStart() || fp.isBlackMaskVisible())) {
-            return true;
-        }
-    } catch (_) {}
-    return false;
-}
-
-function setLockscreenSuppressed(centralSurfaces, suppress) {
-    try {
-        if (suppress) {
-            if (centralSurfaces) {
-                try { centralSurfaces.setThirdViewVisibility(8); } catch (_) {}
-                const npvc = centralSurfaces.getNotificationPanelViewController();
-                if (npvc) {
-                    let pv = null;
-                    try { pv = npvc.getView(); } catch (_) {}
-                    if (!pv) {
-                        try {
-                            const nsslc = npvc.getNotificationStackScrollLayoutController();
-                            if (nsslc && nsslc.getView()) pv = Java.cast(nsslc.getView().getParent(), Java.use("android.view.View"));
-                        } catch (_) {}
-                    }
-                    if (pv) {
-                        setViewAlpha(pv, 0.0);
-                        suppressedPanelView = Java.retain(pv);
-                    }
-                    try { npvc.getKeyguardStatusViewController().setAlpha(0.0); } catch (_) {}
-                }
-            }
-        } else {
-            if (suppressedPanelView) {
-                try { setViewAlpha(suppressedPanelView, 1.0); } catch (_) {}
-                suppressedPanelView = null;
-            }
-            if (centralSurfaces) {
-                try {
-                    const npvc = centralSurfaces.getNotificationPanelViewController();
-                    if (npvc) npvc.getKeyguardStatusViewController().setAlpha(1.0);
-                } catch (_) {}
-            }
-        }
-    } catch (_) {}
-}
-
 function removeWakeOverlayImmediate() {
     activeWakeSeq += 1;
     const ov = activeWakeOverlay;
@@ -751,7 +685,6 @@ function removeWakeOverlayImmediate() {
     activeWakeClkIv = null;
     activeWakeWpBmp = null;
     activeWakeClkBmp = null;
-    activeWakeIsFpHold = false;
     if (ov && wm) {
         try { wm.removeViewImmediate(ov); } catch (_) {}
     }
@@ -764,61 +697,44 @@ function removeWakeOverlayImmediate() {
     }
 }
 
-function releaseFpHoldOverlayToDesktop(durMs) {
-    if (!activeWakeOverlay || !activeWakeIsFpHold) return;
-    activeWakeIsFpHold = false;
+function finishWakeOverlayFast(durMs) {
+    if (!activeWakeOverlay) return;
     const seq = ++activeWakeSeq;
-    const d = Math.max(140, durMs || 195);
+    const d = Math.max(80, durMs || 115);
     try {
         const PathInterpolator = Java.use("android.view.animation.PathInterpolator");
         const easeOut = PathInterpolator.$new(0.20, 0.92, 0.32, 1.0);
         if (activeWakeVeil) {
-            activeWakeVeil.animate()
-                .alpha(0.0)
-                .setDuration(Math.max(120, d - 20))
-                .setInterpolator(easeOut)
-                .start();
+            activeWakeVeil.animate().cancel();
+            activeWakeVeil.animate().alpha(0.0).setStartDelay(0).setDuration(d).setInterpolator(easeOut).start();
         }
         if (activeWakeWpIv) {
-            activeWakeWpIv.setPivotX(SCREEN_W * 0.5);
-            activeWakeWpIv.setPivotY(SCREEN_H * 0.5);
-            activeWakeWpIv.animate()
-                .alpha(0.0)
-                .scaleX(1.042)
-                .scaleY(1.042)
-                .setDuration(d)
-                .setInterpolator(easeOut)
-                .start();
+            activeWakeWpIv.animate().cancel();
+            activeWakeWpIv.animate().alpha(0.0).setStartDelay(0).setDuration(d).setInterpolator(easeOut).start();
         }
         if (activeWakeClkIv) {
-            const curY = activeWakeClkIv.getTranslationY();
-            activeWakeClkIv.animate()
-                .alpha(0.0)
-                .translationY(curY - 22.0)
-                .setDuration(Math.max(110, d - 45))
-                .setInterpolator(easeOut)
-                .start();
+            activeWakeClkIv.animate().cancel();
+            activeWakeClkIv.animate().alpha(0.0).setStartDelay(0).setDuration(Math.max(60, d - 25)).setInterpolator(easeOut).start();
         }
     } catch (_) {}
     postToMainDelayed(() => {
         if (seq === activeWakeSeq) {
             removeWakeOverlayImmediate();
         }
-    }, d + 40);
+    }, d + 30);
 }
 
-function playWakeUpBloomTransition(ctx) {
+function playWakeUpBloomTransition(ctx, forceWake) {
     if (config.exit_anim_enabled === false || !sparseActive || !wpBitmap) return false;
     try {
         const App = Java.use("com.android.systemui.SystemUIApplication");
         const appCtx = App.getContext() || ctx;
         if (!appCtx) return false;
 
-        const fpHold = isAodFingerprintPreWake();
         const PowerManager = Java.use("android.os.PowerManager");
         const pm = Java.cast(appCtx.getSystemService("power"), PowerManager);
-        // Only play wake bloom when screen is actually turning ON (or pre-waking for AOD UDFPS!)
-        if (!fpHold && (!pm || !pm.isInteractive())) return false;
+        // Only play wake bloom when screen is actually waking ON (not pocket-off / 10s dark timeout!)
+        if (!forceWake && (!pm || !pm.isInteractive())) return false;
 
         const WindowManager = Java.use("android.view.WindowManager");
         const WMLP = Java.use("android.view.WindowManager$LayoutParams");
@@ -835,8 +751,22 @@ function playWakeUpBloomTransition(ctx) {
 
         removeWakeOverlayImmediate();
 
+        let isFpWake = false;
+        try {
+            const Feature = Java.use("com.zte.base.Feature");
+            const FpClass = Java.use("com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature");
+            const raw = Feature.get("FINGERPRINT_UNDER_LCD");
+            if (raw) {
+                const fp = Java.cast(raw, FpClass);
+                isFpWake = Boolean(fp.getAodMeetStart());
+            }
+        } catch (_) {}
+
         const seq = ++activeWakeSeq;
-        const dur = Math.max(320, config.exit_anim_ms || 580);
+        // Snappier 360ms bloom into Lockscreen during AOD fingerprint press so user sees Lockscreen immediately while verifying!
+        const dur = isFpWake
+            ? 360
+            : Math.max(320, config.exit_anim_ms || 540);
         const effAlpha = getEffectiveAlpha();
         const clkAlpha = getClockAlpha();
         const clockBaseY = config.clock_top_y || 98;
@@ -853,13 +783,13 @@ function playWakeUpBloomTransition(ctx) {
         const root = FrameLayout.$new(appCtx);
         try { root.setForceDarkAllowed(false); } catch (_) {}
 
-        // [0] Pure black veil: smoothly lifts (1.0 -> 0.0) or holds steady over BlackMaskView during UDFPS scan!
+        // [0] Pure black veil: lifts immediately (1.0 -> 0.0) so full-color Lockscreen blooms smoothly underneath!
         const veil = View.$new(appCtx);
         veil.setBackgroundColor(-16777216);
         setViewAlpha(veil, 1.0);
         root.addView(veil, ViewGroupLP.$new(SCREEN_W, SCREEN_H));
 
-        // [1] 1:1 Aligned Pastel Line-Art
+        // [1] 1:1 Aligned Pastel Line-Art: locks (sx,sy)->(0,0) and melts into Lockscreen wallpaper!
         const wIv = ImageView.$new(appCtx);
         wIv.setScaleType(ScaleType.MATRIX.value);
         wIv.setImageAlpha(255);
@@ -869,7 +799,7 @@ function playWakeUpBloomTransition(ctx) {
         setViewAlpha(wIv, effAlpha);
         root.addView(wIv, ViewGroupLP.$new(SCREEN_W, SCREEN_H));
 
-        // [2] AOD Clock
+        // [2] AOD Clock: glides gently upward & dissolves cleanly into Lockscreen clock
         let cIv = null;
         if (holdClkBmp && config.custom_editorial_clock) {
             cIv = ImageView.$new(appCtx);
@@ -886,7 +816,7 @@ function playWakeUpBloomTransition(ctx) {
         lp.width.value = SCREEN_W;
         lp.height.value = SCREEN_H;
         lp.format.value = -3; // TRANSLUCENT
-        lp.type.value = 2009; // TYPE_KEYGUARD_DIALOG (above BlackMaskView & Keyguard, below 0x100000 UDFPS HBM!)
+        lp.type.value = 2009; // TYPE_KEYGUARD_DIALOG (below 0x100000 UDFPS HBM & ripple, above Lockscreen)
         lp.layoutInDisplayCutoutMode.value = 3;
         lp.flags.value = 8 | 16 | 256 | 512 | 16777216;
         lp.setTitle(JString.$new("z60u_aod_wake_bloom"));
@@ -902,39 +832,22 @@ function playWakeUpBloomTransition(ctx) {
         activeWakeWpBmp = holdWpBmp;
         activeWakeClkBmp = holdClkBmp;
 
-        if (fpHold) {
-            // AOD Fingerprint Pre-Wake: Hold AOD crisp & steady (zero black screen!) while optical UDFPS scans,
-            // then dissolve straight into Desktop the instant StatusBarKeyguardViewManager hides Keyguard!
-            aodFpSession = true;
-            aodFpStartMs = Date.now();
-            activeWakeIsFpHold = true;
-            postToMainDelayed(() => {
-                if (seq === activeWakeSeq) {
-                    aodFpSession = false;
-                    setLockscreenSuppressed(null, false);
-                    releaseFpHoldOverlayToDesktop(180);
-                }
-            }, 1350);
-            send({ event: "wake_fp_hold_started" });
-            return true;
-        }
-
-        activeWakeIsFpHold = false;
         const easeOut = PathInterpolator.$new(0.20, 0.92, 0.32, 1.0);
         const easeBloom = PathInterpolator.$new(0.32, 0.0, 0.24, 1.0);
 
         veil.animate()
             .alpha(0.0)
-            .setStartDelay(30)
-            .setDuration(dur - 30)
+            .setStartDelay(0)
+            .setDuration(dur)
             .setInterpolator(easeOut)
             .start();
 
+        const pulseMs = isFpWake ? 75 : 105;
         wIv.animate()
-            .alpha(Math.min(1.0, effAlpha + 0.24))
+            .alpha(Math.min(1.0, effAlpha + 0.22))
             .translationX(0.0)
             .translationY(0.0)
-            .setDuration(110)
+            .setDuration(pulseMs)
             .setInterpolator(easeOut)
             .start();
 
@@ -942,16 +855,16 @@ function playWakeUpBloomTransition(ctx) {
             if (seq !== activeWakeSeq) return;
             wIv.animate()
                 .alpha(0.0)
-                .setDuration(Math.max(210, dur - 110))
+                .setDuration(Math.max(170, dur - pulseMs))
                 .setInterpolator(easeBloom)
                 .start();
-        }, 110);
+        }, pulseMs);
 
         if (cIv) {
             cIv.animate()
                 .alpha(0.0)
                 .translationY(clockBaseY + sy - 22.0)
-                .setDuration(Math.min(250, Math.floor(dur * 0.45)))
+                .setDuration(Math.min(220, Math.floor(dur * 0.45)))
                 .setInterpolator(easeOut)
                 .start();
         }
@@ -960,9 +873,9 @@ function playWakeUpBloomTransition(ctx) {
             if (seq === activeWakeSeq) {
                 removeWakeOverlayImmediate();
             }
-        }, dur + 85);
+        }, dur + 70);
 
-        send({ event: "wake_bloom_started", dur: dur });
+        send({ event: "wake_bloom_started", dur: dur, fpWake: isFpWake });
         return true;
     } catch (e) {
         send({ event: "wake_bloom_err", err: String(e) });
@@ -1478,10 +1391,10 @@ if (!globalThis.__z60uFullAodLoaded) {
     // Synchronize fast-attack 240ms entry animation with stock AOD reveal & WakeLock (zero black-scrim occlusion!)
     AodViewController.startShowAodAnimation.overload("android.view.View", "int").implementation = function (view, dur) {
         if (view === null && wpViewRef && sparseActive && config.enabled) {
-            const wasFpHold = activeWakeIsFpHold;
-            const animDur = wasFpHold
-                ? 32
-                : (config.entry_anim_enabled ? Math.max(120, Math.min(600, config.entry_anim_ms || 240)) : 32);
+            removeWakeOverlayImmediate();
+            const animDur = config.entry_anim_enabled
+                ? Math.max(120, Math.min(600, config.entry_anim_ms || 240))
+                : 32;
             this.startShowAodAnimation(view, animDur);
             try {
                 const scrim = this.mAodInoutAlphaView.value;
@@ -1494,14 +1407,7 @@ if (!globalThis.__z60uFullAodLoaded) {
                     prepareStockViewsForEditorialMode(this, aodView, true);
                     positionNotificationStrip(aodView);
                 }
-                if (wasFpHold) {
-                    // Returning directly to AOD after a failed UDFPS tap -> seamless zero-blink handoff!
-                    aodFpSession = false;
-                    setLockscreenSuppressed(null, false);
-                    applyStaticTransforms(aodView);
-                    entryAnimPlayed = true;
-                    postToMainDelayed(() => { removeWakeOverlayImmediate(); }, 24);
-                } else if (!playOneShotEntryAnimation(aodView)) {
+                if (!playOneShotEntryAnimation(aodView)) {
                     applyStaticTransforms(aodView);
                 }
             } catch (e) {
@@ -1512,7 +1418,24 @@ if (!globalThis.__z60uFullAodLoaded) {
         this.startShowAodAnimation(view, dur);
     };
 
+    AodViewController.showAodScrim.implementation = function () {
+        if (config.enabled && (sparseActive || activeWakeOverlay)) {
+            try {
+                const scrim = this.mAodInoutAlphaView.value;
+                if (scrim) {
+                    setViewAlpha(scrim, 0.0);
+                    scrim.setVisibility(4);
+                }
+            } catch (_) {}
+            return;
+        }
+        this.showAodScrim();
+    };
+
     AodViewController.changeAodContentVisibility.overload("boolean").implementation = function (dozing) {
+        if (!dozing && wpViewRef && sparseActive && config.enabled) {
+            try { playWakeUpBloomTransition(wpViewRef.getContext(), false); } catch (_) {}
+        }
         this.changeAodContentVisibility(dozing);
         try {
             if (!wpViewRef) return;
@@ -1529,6 +1452,9 @@ if (!globalThis.__z60uFullAodLoaded) {
     };
 
     AodViewController.changeAodVisibility.overload("boolean").implementation = function (visible) {
+        if (!visible && wpViewRef && sparseActive && config.enabled) {
+            try { playWakeUpBloomTransition(wpViewRef.getContext(), false); } catch (_) {}
+        }
         this.changeAodVisibility(visible);
         try {
             if (!wpViewRef) return;
@@ -1542,6 +1468,9 @@ if (!globalThis.__z60uFullAodLoaded) {
     };
 
     AodViewController.hideAodViewInner.implementation = function () {
+        if (wpViewRef && sparseActive && config.enabled) {
+            try { playWakeUpBloomTransition(wpViewRef.getContext(), false); } catch (_) {}
+        }
         this.hideAodViewInner();
         hideOurViews();
         entryAnimPlayed = false;
@@ -1795,75 +1724,44 @@ if (!globalThis.__z60uFullAodLoaded) {
         send({ event: "warn", msg: "BrightAdapt hook skipped: " + e });
     }
 
-    // Seamless Zero-Black / Zero-Lockscreen AOD Optical UDFPS Direct Unlock
+    // Zero-Black AOD -> Lockscreen Transition on Optical UDFPS Wake
+    // Suppress SystemUI's 480ms black front scrim (setSensorUIMaskView) and solid black light_reveal_mask,
+    // and launch our 1:1 AOD -> Lockscreen bloom immediately on wake so touching UDFPS lights up straight to Lockscreen!
     try {
         const FpFeature = Java.use("com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature");
-        FpFeature.setAodAreameetStart.overload("boolean").implementation = function (z) {
-            if (z && config.enabled && (sparseActive || activeWakeIsFpHold)) {
-                aodFpSession = true;
-                aodFpStartMs = Date.now();
+        FpFeature.setSensorUIMaskView.implementation = function () {
+            if (config.enabled && (sparseActive || activeWakeOverlay)) {
+                send({ event: "suppressed_sysui_sensor_black_scrim" });
+                return;
             }
-            this.setAodAreameetStart(z);
+            this.setSensorUIMaskView();
         };
     } catch (e) {
         send({ event: "warn", msg: "FpFeature hook skipped: " + e });
     }
 
     try {
-        const BioCtrl = Java.use("com.android.systemui.statusbar.phone.BiometricUnlockController");
-        BioCtrl.calculateModeForFingerprint.overload("boolean").implementation = function (isStrong) {
-            let mode = this.calculateModeForFingerprint(isStrong);
-            // BIOMETRIC_PRE_WAKEUP pre-wakes the screen before auth completes, tricking stock into MODE_UNLOCK_COLLAPSING (5).
-            // Upgrade to MODE_WAKE_AND_UNLOCK (1) so Keyguard skips the Lockscreen collapse animation and unlocks directly!
-            if (mode === 5 && config.enabled && aodFpSession && (Date.now() - aodFpStartMs) < 1800) {
-                mode = 1;
-            }
-            return mode;
-        };
-        BioCtrl.startWakeAndUnlock.overload("int", "com.android.systemui.keyguard.shared.model.BiometricUnlockSource").implementation = function (mode, src) {
-            if (mode === 3 && (aodFpSession || activeWakeIsFpHold)) {
-                // Bouncer fallback (e.g. consecutive failed fingerprints) -> reveal Bouncer cleanly
-                aodFpSession = false;
-                setLockscreenSuppressed(null, false);
-                releaseFpHoldOverlayToDesktop(180);
-            }
-            this.startWakeAndUnlock(mode, src);
-        };
-    } catch (e) {
-        send({ event: "warn", msg: "BioCtrl hook skipped: " + e });
-    }
-
-    try {
-        const BioAdapt = Java.use("com.zte.adapt.mifavor.keyguard.BiometricUnlockControllerAdapt");
-        BioAdapt.onAuthFailedShowBounce.overload("boolean").implementation = function (show) {
-            if (aodFpSession || activeWakeIsFpHold) {
-                aodFpSession = false;
-                setLockscreenSuppressed(null, false);
-                releaseFpHoldOverlayToDesktop(180);
-            }
-            this.onAuthFailedShowBounce(show);
-        };
-    } catch (_) {}
-
-    try {
         const CsAdapt = Java.use("com.zte.adapt.mifavor.statusbar.CentralSurfacesImplAdapt");
         CsAdapt.onStartedWakingUpFirst.implementation = function () {
+            const wasAod = config.enabled && sparseActive;
+            if (wasAod && wpViewRef) {
+                // Capture & spawn bloom BEFORE stock wake hides AOD views!
+                try { playWakeUpBloomTransition(wpViewRef.getContext(), true); } catch (_) {}
+            }
             this.onStartedWakingUpFirst();
-            if (config.enabled && (aodFpSession || isAodFingerprintPreWake())) {
+            if (wasAod || activeWakeOverlay) {
                 try {
                     const lrm = this.mLightRevealMaskView.value;
                     if (lrm) lrm.setVisibility(8);
-                    setLockscreenSuppressed(this.getOwner(), true);
                 } catch (_) {}
             }
         };
         CsAdapt.onFinishedWakingUp.implementation = function () {
             this.onFinishedWakingUp();
-            if (config.enabled && (aodFpSession || activeWakeIsFpHold)) {
+            if (config.enabled && activeWakeOverlay) {
                 try {
                     const lrm = this.mLightRevealMaskView.value;
                     if (lrm) lrm.setVisibility(8);
-                    setLockscreenSuppressed(this.getOwner(), true);
                 } catch (_) {}
             }
         };
@@ -1875,16 +1773,9 @@ if (!globalThis.__z60uFullAodLoaded) {
         const KgMgrAdapt = Java.use("com.zte.adapt.mifavor.keyguard.StatusBarKeyguardViewManagerAdapt");
         KgMgrAdapt.onHide.overload("com.android.systemui.shade.NotificationPanelViewController").implementation = function (npvc) {
             this.onHide(npvc);
-            if (aodFpSession || activeWakeIsFpHold) {
-                aodFpSession = false;
-                const cs = this.getOwner() ? this.getOwner().getStatusBar() : null;
-                // Wait 1 frame (20ms) for UdfpsMessageService IPC to hide FloatWindowBlackMaskView, then dissolve straight to Desktop!
-                postToMainDelayed(() => {
-                    releaseFpHoldOverlayToDesktop(195);
-                }, 20);
-                postToMainDelayed(() => {
-                    setLockscreenSuppressed(cs, false);
-                }, 90);
+            if (activeWakeOverlay) {
+                // Keyguard just unlocked into Desktop -> smoothly finish any remaining bloom fade in 110ms
+                finishWakeOverlayFast(110);
             }
         };
     } catch (e) {

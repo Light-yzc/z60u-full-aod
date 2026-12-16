@@ -34,7 +34,7 @@
 - **🌊 全链路丝滑过渡动画（告别黑屏、闪锁屏与亮度跳变）**
   - **疾速息屏入场 (`240ms`)**：旁路原厂 `mAodInoutAlphaView` 双重黑幕遮挡与主线程解码开销，`SystemUI:AOD_ANIM` 唤醒锁持有时间从 `1030ms` 降至 **`270ms`**。
   - **息屏 → 亮屏 `580ms` 晨光晕染 (`1:1 Sunlight Bloom`)**：电源键或双击唤醒时，纯黑幕布平滑抬升，彩色线稿 `0.0 px` 零错位融化汇入原壁纸。
-  - **息屏光学指纹无黑屏直达桌面**：针对非 LTPO 光学指纹 `BIOMETRIC_PRE_WAKEUP` 预唤醒导致「先黑屏 (`FloatWindowBlackMaskView`) → 再闪锁屏 (`MODE_UNLOCK_COLLAPSING`) → 进桌面」的原厂缺陷，在指纹采样期间稳态保持息屏图层（不遮挡顶层 `0x100000` 光学 HBM 白斑与指纹波纹），认证通过瞬间以 `195ms` 微缩放溶解**直达桌面/应用**；识别失败亦零黑屏无缝退回息屏。
+  - **息屏光学指纹零黑屏亮屏至锁屏解锁**：逆向独立进程 `com.fingerprint.sensorservice`（`FingerprintSensorUi_ZTE.apk`）定位到原厂按压指纹时黑屏校验的真凶——`FloatWindowBlackMaskView`（`Window #12` 全屏纯黑遮罩）与 `SystemUI` 的 `setSensorUIMaskView` / `mLightRevealMaskView` 三重黑幕。现通过双进程协同注入拦截全部三重黑幕（完整保留顶层 `0x100000` 光学 HBM 亮斑与指纹波纹动效），在息屏按压指纹瞬间直接触发 `1:1` 晨光晕染**丝滑亮屏至锁屏界面并完成校验解锁**，彻底告别「黑屏校验指纹」。
   - **双向光学补偿平滑自动亮度 (`420~460ms`)**：针对原厂 `/proc/driver/lcd_aod_bl` 仅支持 3 档离散硬件 DBV（`5 / 1757 / 4094`）引发的突兀亮度跳变，采用「升档预衰减同步爬坡 + 降档软件先暗后切硬件」的双向光学补偿算法，并叠加档内对数精细调光与边界防抖迟滞，全程复用原厂 `1000ms` 光感窗口，**零额外唤醒锁**。
   - **防烧屏微动与变体过渡 (`360ms`)**：每整分钟 `dozeTimeTick` 触发亚像素 Lissajous 平滑位移、时钟翻页溶解与变体交叉渐变。
 - **🛡️ 多层 OLED 防烧屏与老化保护系统**
@@ -140,18 +140,20 @@ z60u-full-aod/
 │       ├── RootWallpaperCapturer.java  # 动态壁纸优先捕获 + 静态壁纸回退
 │       ├── RootBridgeServer.java       # 零唤醒阻塞式 UID 鉴权 LocalServerSocket 守护服务
 │       └── RootShell.java              # 客户端 IPC 与 Root 通道封装
-├── hook/                       # SystemUI 注入渲染与过渡动画源码
-│   ├── agent_full_aod.js       # 核心渲染、240ms 入场、450ms 平滑调光、无黑屏指纹直达解锁、防烧屏系统
-│   ├── compile_agent.py        # 编译生成 ksu_module/agent_bundle.js
+├── hook/                       # SystemUI + FingerprintSensorUi 双进程注入源码
+│   ├── agent_full_aod.js       # 核心渲染、240ms 入场、450ms 平滑调光、亮屏晨光晕染与防烧屏系统
+│   ├── agent_sensorui.js       # 拦截 com.fingerprint.sensorservice 全屏黑幕 (FloatWindowBlackMaskView)
+│   ├── compile_agent.py        # 编译生成 agent_bundle.js 与 agent_sensorui_bundle.js
 │   └── package.json
 ├── ksu_module/                 # KernelSU 持久化模块 (/data/adb/modules/z60u_full_aod)
 │   ├── module.prop
 │   ├── sepolicy.rule           # 最小权限 LocalSocket SELinux 规则
 │   ├── config.json             # 亮度映射、动画时长与防烧屏阈值配置
 │   ├── service.sh              # 开机初始化与 SELinux 上下文修复
-│   ├── watchdog.sh             # CLOCK_MONOTONIC 零唤醒守护进程
-│   ├── action.sh               # KernelSU Action 状态诊断与字体快捷切换
-│   └── agent_bundle.js         # 预编译独立注入脚本
+│   ├── watchdog.sh             # CLOCK_MONOTONIC 零唤醒双进程守护服务
+│   ├── action.sh               # KernelSU Action 双进程状态诊断
+│   ├── agent_bundle.js         # SystemUI 预编译独立注入脚本
+│   └── agent_sensorui_bundle.js# FingerprintSensorUi 预编译独立注入脚本
 ├── tools/                      # 桌面端算法验证与壁纸解包工具
 │   ├── nn_lineart_aod.py       # Python 端 ONNX 四变体线稿生成脚本
 │   ├── decode_we_mpkg.py       # Wallpaper Engine .mpkg (LZ4 + DXT5) 纯 Python 解包器

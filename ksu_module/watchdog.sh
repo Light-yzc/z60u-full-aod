@@ -1,13 +1,16 @@
 #!/system/bin/sh
-# Zero-wakeup KernelSU PID Watchdog + Authenticated Companion App IPC Bridge
-# - Watchdog uses CLOCK_MONOTONIC sleep (freezes during SoC suspend -> ZERO Deep-Sleep wakeups!)
-# - RootBridgeServer blocks strictly on LocalServerSocket.accept() (0% CPU, 0 timers, 0 wakeups!)
+# Zero-wakeup KernelSU Dual-Process PID Watchdog + Authenticated Companion App IPC Bridge
+# - Monitors & eternalize-injects com.android.systemui (Full AOD + Smooth Brightness + Bloom)
+#   AND com.fingerprint.sensorservice (Suppresses FloatWindowBlackMaskView during AOD UDFPS wake)
+# - Uses CLOCK_MONOTONIC sleep (freezes during SoC suspend -> ZERO Deep-Sleep wakeups!)
 MODDIR="${0%/*}"
 PIDFILE="/dev/z60u_aod_injected_pid"
+FP_PIDFILE="/dev/z60u_sensorui_injected_pid"
 WD_PIDFILE="/dev/z60u_aod_watchdog.pid"
 BR_PIDFILE="/dev/z60u_aod_bridge.pid"
 INJECTOR="$MODDIR/bin/frida-inject"
 BUNDLE="$MODDIR/agent_bundle.js"
+FP_BUNDLE="$MODDIR/agent_sensorui_bundle.js"
 
 if [ -f "$WD_PIDFILE" ]; then
     OLD_WD="$(cat "$WD_PIDFILE" 2>/dev/null)"
@@ -29,23 +32,32 @@ ensure_bridge() {
     fi
 }
 
+inject_if_needed() {
+    PROC_NAME="$1"
+    SCRIPT_PATH="$2"
+    TRACK_FILE="$3"
+    LOG_PATH="$4"
+
+    [ -x "$INJECTOR" ] && [ -f "$SCRIPT_PATH" ] || return
+    TPID="$(pidof "$PROC_NAME")"
+    OLD_TPID="$(cat "$TRACK_FILE" 2>/dev/null)"
+    if [ -n "$TPID" ] && [ "$TPID" != "$OLD_TPID" ]; then
+        sleep 5
+        TPID2="$(pidof "$PROC_NAME")"
+        if [ "$TPID" = "$TPID2" ]; then
+            "$INJECTOR" -p "$TPID" -s "$SCRIPT_PATH" --eternalize >"$LOG_PATH" 2>&1
+            if [ "$?" = "0" ]; then
+                echo "$TPID" > "$TRACK_FILE"
+            fi
+        fi
+    fi
+}
+
 while true; do
     if [ ! -f "$MODDIR/disable" ]; then
         ensure_bridge
-        if [ -x "$INJECTOR" ] && [ -f "$BUNDLE" ]; then
-            SPID="$(pidof com.android.systemui)"
-            OLD_PID="$(cat "$PIDFILE" 2>/dev/null)"
-            if [ -n "$SPID" ] && [ "$SPID" != "$OLD_PID" ]; then
-                sleep 3
-                SPID2="$(pidof com.android.systemui)"
-                if [ "$SPID" = "$SPID2" ]; then
-                    "$INJECTOR" -p "$SPID" -s "$BUNDLE" --eternalize >/data/local/tmp/z60u_aod_inject.log 2>&1
-                    if [ "$?" = "0" ]; then
-                        echo "$SPID" > "$PIDFILE"
-                    fi
-                fi
-            fi
-        fi
+        inject_if_needed "com.android.systemui" "$BUNDLE" "$PIDFILE" "/data/local/tmp/z60u_aod_inject.log"
+        inject_if_needed "com.fingerprint.sensorservice" "$FP_BUNDLE" "$FP_PIDFILE" "/data/local/tmp/z60u_sensorui_inject.log"
     fi
     sleep 25
 done
