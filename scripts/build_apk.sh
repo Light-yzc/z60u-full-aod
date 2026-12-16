@@ -11,20 +11,25 @@ ORT_VERSION="1.19.2"
 
 mkdir -p "$SDK_DIR" "$BUILD_DIR"
 
-OS_TAG="mac"
+OS_TAG="macosx"
 if [[ "$(uname -s)" == "Linux" ]]; then
   OS_TAG="linux"
 fi
 
 if [[ ! -f "$SDK_DIR/platforms/android-34/android.jar" ]]; then
-  echo "[1/5] Downloading minimal Android SDK (platform-34 + build-tools 34.0.0)..."
-  CMDLINE_ZIP="$WORK_DIR/cmdline-tools.zip"
-  curl -L -o "$CMDLINE_ZIP" "https://dl.google.com/android/repository/commandlinetools-${OS_TAG}-11076708_latest.zip"
-  mkdir -p "$SDK_DIR/cmdline-tools"
-  unzip -q -o "$CMDLINE_ZIP" -d "$SDK_DIR/cmdline-tools"
-  mv -f "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
-  yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
-    "platforms;android-34" "build-tools;34.0.0" >/dev/null
+  echo "[1/5] Downloading minimal Android build-tools 34.0.0 + android-34 platform jar..."
+  mkdir -p "$SDK_DIR/build-tools" "$SDK_DIR/platforms/android-34"
+  curl -fL -o "$WORK_DIR/bt.zip" "https://dl.google.com/android/repository/build-tools_r34-${OS_TAG}.zip"
+  unzip -q -o "$WORK_DIR/bt.zip" -d "$SDK_DIR/build-tools"
+  rm -f "$WORK_DIR/bt.zip"
+  BT_EXTRACTED="$(ls -d "$SDK_DIR/build-tools"/android-* 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$BT_EXTRACTED" && "$BT_EXTRACTED" != "$SDK_DIR/build-tools/34.0.0" ]]; then
+    rm -rf "$SDK_DIR/build-tools/34.0.0"
+    mv "$BT_EXTRACTED" "$SDK_DIR/build-tools/34.0.0"
+  fi
+  curl -fL -o "$WORK_DIR/pf.zip" "https://dl.google.com/android/repository/platform-34-ext7_r02.zip"
+  unzip -q -o -j "$WORK_DIR/pf.zip" "*/android.jar" -d "$SDK_DIR/platforms/android-34"
+  rm -f "$WORK_DIR/pf.zip"
 fi
 
 AAPT2="$SDK_DIR/build-tools/34.0.0/aapt2"

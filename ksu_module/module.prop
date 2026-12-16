@@ -1,6 +1,6 @@
 id=z60u_full_aod
 name=Z60 Ultra Full-Screen Neural Line-Art AOD
-version=v1.6.0
-versionCode=160
+version=v1.7.0
+versionCode=170
 author=Light-yzc
-description=Low-power 1:1 neural line-art Full-Screen AOD for Nubia Z60 Ultra (BOE RM692H0 LP1 0x39, ~5% lit pixels, 0.0fps settled refresh, smooth burn-in animations & zero-black UDFPS direct unlock).
+description=Low-power 1:1 neural line-art Full-Screen AOD for Nubia Z60 Ultra (BOE RM692H0 LP1 0x39, ~5% lit pixels, 0.0fps settled refresh, 120Hz monochrome-to-color Lockscreen wake bloom, zero-HBM AOD UDFPS wake & 2D macro clock/notification burn-in roaming).

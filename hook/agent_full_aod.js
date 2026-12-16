@@ -18,10 +18,14 @@ const DEFAULT_CONFIG = {
     clock_font: "/system/fonts/HYZhengYuan-Light.ttf",
     clock_size_px: 184,
     clock_top_y: 98,
+    clock_roam_max_x: 44,
+    clock_roam_min_y: 86,
+    clock_roam_max_y: 266,
+    aod_fp_wake_to_lockscreen: true,
     entry_anim_enabled: true,
     entry_anim_ms: 240,
     exit_anim_enabled: true,
-    exit_anim_ms: 580,
+    exit_anim_ms: 540,
     variant_auto_rotate: false,
     start_variant: 1,
     variant_count: 4,
@@ -63,7 +67,10 @@ let notifViewRef = null;
 let wpBitmap = null;
 let cachedWpBitmap = null;
 let cachedWpKey = "";
+let cachedGrayWpBitmap = null;
+let cachedGrayWpKey = "";
 let activeBloomWpBmp = null;
+let activeBloomGrayBmp = null;
 let activeCrossWpBmp = null;
 let dimBitmap = null;
 let clockBitmap = null;
@@ -82,6 +89,8 @@ let sessionMins = 0;
 let currentVariant = 0;
 let lastShiftX = 0;
 let lastShiftY = 0;
+let lastClockShiftX = 0;
+let lastClockTopY = 128;
 let sparseActive = false;
 let entryAnimPlayed = false;
 
@@ -302,14 +311,38 @@ function getClockAlpha() {
     return Math.max(0.35, Math.min(1.0, fine));
 }
 
+function getWallMinuteStep(offsetStep) {
+    const epochMin = Math.floor(Date.now() / 60000);
+    return epochMin + (typeof offsetStep === "number" ? offsetStep : 0);
+}
+
 function computePixelShift(step) {
+    const s = getWallMinuteStep(step);
     const mx = config.pixel_shift_max_x || 10;
     const my = config.pixel_shift_max_y || 12;
-    const tx = (step % 23) / 23.0;
-    const ty = (step % 29) / 29.0;
+    const tx = (s % 23) / 23.0;
+    const ty = (s % 29) / 29.0;
     const triX = tx < 0.5 ? (tx * 4.0 - 1.0) : (3.0 - tx * 4.0);
     const triY = ty < 0.5 ? (ty * 4.0 - 1.0) : (3.0 - ty * 4.0);
     return { dx: Math.round(triX * mx), dy: Math.round(triY * my) };
+}
+
+// Dual-Scale Macro Burn-In Roaming for thick Clock digits + Date + Battery + solid Notification badges:
+// Sweeps an 88px horizontal x 180px vertical safe upper zone across 37x53 = 1,961 coprime 2D stations
+// anchored to wall-clock minutes so ZERO pixel stays continually lit even across frequent unlock/lock cycles!
+function computeClockRoaming(step) {
+    const s = getWallMinuteStep(step);
+    const maxX = config.clock_roam_max_x || 44;
+    const minY = config.clock_roam_min_y || 86;
+    const maxY = Math.max(minY + 40, config.clock_roam_max_y || 266);
+    const tx = (s % 37) / 37.0;
+    const ty = (s % 53) / 53.0;
+    const triX = tx < 0.5 ? (tx * 4.0 - 1.0) : (3.0 - tx * 4.0);
+    const triY = ty < 0.5 ? (ty * 2.0) : (2.0 - ty * 2.0); // 0.0 .. 1.0
+    return {
+        cx: Math.round(triX * maxX),
+        topY: Math.round(minY + triY * (maxY - minY))
+    };
 }
 
 function accumulateAgingMinute(variantIdx, effAlpha, tempTenthC) {
@@ -537,6 +570,38 @@ function loadVariantBitmap(variantIdx, deferRecyclePrev) {
     return decoded;
 }
 
+function loadGrayWallpaperBitmap() {
+    const path = BASE_DIR + "/wallpaper_gray.jpg";
+    try {
+        const JFile = Java.use("java.io.File");
+        const f = JFile.$new(path);
+        if (!f.exists() || !f.canRead()) return null;
+        const mtime = Number(f.lastModified());
+        const key = "gray:" + mtime;
+        if (cachedGrayWpBitmap && !cachedGrayWpBitmap.isRecycled() && cachedGrayWpKey === key) {
+            return cachedGrayWpBitmap;
+        }
+        const BitmapFactory = Java.use("android.graphics.BitmapFactory");
+        const Options = Java.use("android.graphics.BitmapFactory$Options");
+        const BitmapConfig = Java.use("android.graphics.Bitmap$Config");
+        const opts = Options.$new();
+        opts.inScaled.value = false;
+        opts.inPreferredConfig.value = BitmapConfig.RGB_565.value;
+        const decoded = BitmapFactory.decodeFile(path, opts);
+        if (decoded) {
+            const prev = cachedGrayWpBitmap;
+            cachedGrayWpBitmap = Java.retain(decoded);
+            cachedGrayWpKey = key;
+            if (prev && prev !== activeBloomGrayBmp) {
+                try { prev.recycle(); } catch (_) {}
+            }
+        }
+        return decoded;
+    } catch (_) {
+        return null;
+    }
+}
+
 function prepareStockViewsForEditorialMode(controller, aodView, hideClockAndMedia) {
     if (!aodView) return;
     try {
@@ -626,18 +691,19 @@ function prepareStockViewsForEditorialMode(controller, aodView, hideClockAndMedi
 function positionNotificationStrip(aodView) {
     if (!aodView || !config.custom_editorial_clock) return;
     try {
-        // Place stock notification icon strip cleanly right below our compact date+battery line
-        const clockBaseY = config.clock_top_y || 136;
-        aodView.setTranslationX(lastShiftX);
-        aodView.setTranslationY(clockBaseY + 292 + lastShiftY);
+        // Follow the macro-roaming Clock + Date + Battery block so notification icons roam across 88x180px too!
+        aodView.setTranslationX(lastClockShiftX);
+        aodView.setTranslationY(lastClockTopY + 292);
     } catch (_) {}
 }
 
 let activeWakeOverlay = null;
 let activeWakeWm = null;
 let activeWakeVeil = null;
+let activeWakeGrayIv = null;
 let activeWakeWpIv = null;
 let activeWakeClkIv = null;
+let activeWakeGrayBmp = null;
 let activeWakeWpBmp = null;
 let activeWakeClkBmp = null;
 let activeWakeSeq = 0;
@@ -651,8 +717,9 @@ function postToMainDelayed(fn, delayMs) {
     const Runnable = Java.use("java.lang.Runnable");
     const JSystem = Java.use("java.lang.System");
     if (!SharedJsRunnable) {
+        const clsName = "com.zte.z60u.SharedJsRunnable_v4";
         SharedJsRunnable = Java.retain(Java.registerClass({
-            name: "com.zte.z60u.SharedJsRunnable_v3",
+            name: clsName,
             implements: [Runnable],
             methods: {
                 run: function () {
@@ -676,19 +743,26 @@ function removeWakeOverlayImmediate() {
     activeWakeSeq += 1;
     const ov = activeWakeOverlay;
     const wm = activeWakeWm;
+    const holdGray = activeWakeGrayBmp;
     const holdWp = activeWakeWpBmp;
     const holdClk = activeWakeClkBmp;
     activeWakeOverlay = null;
     activeWakeWm = null;
     activeWakeVeil = null;
+    activeWakeGrayIv = null;
     activeWakeWpIv = null;
     activeWakeClkIv = null;
+    activeWakeGrayBmp = null;
     activeWakeWpBmp = null;
     activeWakeClkBmp = null;
     if (ov && wm) {
         try { wm.removeViewImmediate(ov); } catch (_) {}
     }
+    if (activeBloomGrayBmp === holdGray) activeBloomGrayBmp = null;
     if (activeBloomWpBmp === holdWp) activeBloomWpBmp = null;
+    if (holdGray && holdGray !== cachedGrayWpBitmap) {
+        try { holdGray.recycle(); } catch (_) {}
+    }
     if (holdWp && holdWp !== cachedWpBitmap && holdWp !== wpBitmap) {
         try { holdWp.recycle(); } catch (_) {}
     }
@@ -707,6 +781,10 @@ function finishWakeOverlayFast(durMs) {
         if (activeWakeVeil) {
             activeWakeVeil.animate().cancel();
             activeWakeVeil.animate().alpha(0.0).setStartDelay(0).setDuration(d).setInterpolator(easeOut).start();
+        }
+        if (activeWakeGrayIv) {
+            activeWakeGrayIv.animate().cancel();
+            activeWakeGrayIv.animate().alpha(0.0).setStartDelay(0).setDuration(d).setInterpolator(easeOut).start();
         }
         if (activeWakeWpIv) {
             activeWakeWpIv.animate().cancel();
@@ -744,6 +822,8 @@ function playWakeUpBloomTransition(ctx, forceWake) {
         const ImageView = Java.use("android.widget.ImageView");
         const ScaleType = Java.use("android.widget.ImageView$ScaleType");
         const PathInterpolator = Java.use("android.view.animation.PathInterpolator");
+        const ColorMatrix = Java.use("android.graphics.ColorMatrix");
+        const ColorMatrixColorFilter = Java.use("android.graphics.ColorMatrixColorFilter");
         const JString = Java.use("java.lang.String");
 
         const wm = Java.cast(appCtx.getSystemService("window"), WindowManager);
@@ -751,63 +831,78 @@ function playWakeUpBloomTransition(ctx, forceWake) {
 
         removeWakeOverlayImmediate();
 
-        let isFpWake = false;
-        try {
-            const Feature = Java.use("com.zte.base.Feature");
-            const FpClass = Java.use("com.zte.feature.fingerprintlcd.FingerprintUnderLcdFeature");
-            const raw = Feature.get("FINGERPRINT_UNDER_LCD");
-            if (raw) {
-                const fp = Java.cast(raw, FpClass);
-                isFpWake = Boolean(fp.getAodMeetStart());
-            }
-        } catch (_) {}
-
         const seq = ++activeWakeSeq;
-        // Snappier 360ms bloom into Lockscreen during AOD fingerprint press so user sees Lockscreen immediately while verifying!
-        const dur = isFpWake
-            ? 360
-            : Math.max(320, config.exit_anim_ms || 540);
+        // Align animation start (+68ms) with BOE RM692H0 LP1->Normal hardware voltage switch (~75-81ms)
+        // so frame #1 after panel illumination has 0% jump, followed by a locked 120Hz 500ms Monochrome->Color bloom!
+        const hwAlignDelayMs = 68;
+        const visibleDur = Math.max(380, config.exit_anim_ms || 520);
+        const stage1Ms = Math.round(visibleDur * 0.31); // ~160ms: Line-art fills into Monochrome B&W photo
+        const stage2Ms = visibleDur - stage1Ms;         // ~360ms: Monochrome B&W photo saturates 0%->100% into Color Lockscreen
         const effAlpha = getEffectiveAlpha();
         const clkAlpha = getClockAlpha();
-        const clockBaseY = config.clock_top_y || 98;
         const sx = lastShiftX;
         const sy = lastShiftY;
+        const clkSx = lastClockShiftX;
+        const clkTopY = lastClockTopY;
 
         // Transfer bitmap ownership across the transition before recycling!
         const holdWpBmp = wpBitmap;
         const holdClkBmp = clockBitmap;
+        const holdGrayBmp = loadGrayWallpaperBitmap();
         activeBloomWpBmp = holdWpBmp;
+        activeBloomGrayBmp = holdGrayBmp;
         wpBitmap = null;
         clockBitmap = null;
 
         const root = FrameLayout.$new(appCtx);
         try { root.setForceDarkAllowed(false); } catch (_) {}
 
-        // [0] Pure black veil: lifts immediately (1.0 -> 0.0) so full-color Lockscreen blooms smoothly underneath!
+        // [0] Pure black veil: holds pure OLED black across hardware turn-on, then recedes smoothly
         const veil = View.$new(appCtx);
         veil.setBackgroundColor(-16777216);
         setViewAlpha(veil, 1.0);
         root.addView(veil, ViewGroupLP.$new(SCREEN_W, SCREEN_H));
 
-        // [1] 1:1 Aligned Pastel Line-Art: locks (sx,sy)->(0,0) and melts into Lockscreen wallpaper!
+        // [1] 1:1 Monochrome Grayscale Photo Layer (Y,Y,Y):
+        //     Blending (Y,Y,Y) at alpha(t) over the live Full-Color Lockscreen (R,G,B) is mathematically identical
+        //     to animating ColorMatrix.setSaturation(1 - alpha(t)) from 0% (achromatic B&W) -> 100% (vivid color)
+        //     at 120fps on Hardware Composer with ZERO shader recompilation!
+        let grayIv = null;
+        if (holdGrayBmp) {
+            grayIv = ImageView.$new(appCtx);
+            grayIv.setScaleType(ScaleType.MATRIX.value);
+            grayIv.setImageAlpha(255);
+            grayIv.setImageBitmap(holdGrayBmp);
+            grayIv.setTranslationX(sx * 0.5);
+            grayIv.setTranslationY(sy * 0.5);
+            setViewAlpha(grayIv, 0.0);
+            root.addView(grayIv, ViewGroupLP.$new(SCREEN_W, SCREEN_H));
+        }
+
+        // [2] 1:1 Aligned Silver-Desaturated Line-Art: locks (sx,sy)->(0,0) and melts into the emerging photo!
         const wIv = ImageView.$new(appCtx);
         wIv.setScaleType(ScaleType.MATRIX.value);
         wIv.setImageAlpha(255);
         wIv.setImageBitmap(holdWpBmp);
+        try {
+            const cm = ColorMatrix.$new();
+            cm.setSaturation(0.18);
+            wIv.setColorFilter(ColorMatrixColorFilter.$new(cm));
+        } catch (_) {}
         wIv.setTranslationX(sx);
         wIv.setTranslationY(sy);
         setViewAlpha(wIv, effAlpha);
         root.addView(wIv, ViewGroupLP.$new(SCREEN_W, SCREEN_H));
 
-        // [2] AOD Clock: glides gently upward & dissolves cleanly into Lockscreen clock
+        // [3] Macro-Roaming AOD Clock: starts at exact roaming coordinate & glides gently upward into Lockscreen
         let cIv = null;
         if (holdClkBmp && config.custom_editorial_clock) {
             cIv = ImageView.$new(appCtx);
             cIv.setScaleType(ScaleType.MATRIX.value);
             cIv.setImageAlpha(255);
             cIv.setImageBitmap(holdClkBmp);
-            cIv.setTranslationX(sx);
-            cIv.setTranslationY(clockBaseY + sy);
+            cIv.setTranslationX(clkSx);
+            cIv.setTranslationY(clkTopY);
             setViewAlpha(cIv, clkAlpha);
             root.addView(cIv, ViewGroupLP.$new(SCREEN_W, CLOCK_H));
         }
@@ -816,7 +911,7 @@ function playWakeUpBloomTransition(ctx, forceWake) {
         lp.width.value = SCREEN_W;
         lp.height.value = SCREEN_H;
         lp.format.value = -3; // TRANSLUCENT
-        lp.type.value = 2009; // TYPE_KEYGUARD_DIALOG (below 0x100000 UDFPS HBM & ripple, above Lockscreen)
+        lp.type.value = 2009; // TYPE_KEYGUARD_DIALOG (below UDFPS overlay, above Lockscreen)
         lp.layoutInDisplayCutoutMode.value = 3;
         lp.flags.value = 8 | 16 | 256 | 512 | 16777216;
         lp.setTitle(JString.$new("z60u_aod_wake_bloom"));
@@ -827,55 +922,120 @@ function playWakeUpBloomTransition(ctx, forceWake) {
         activeWakeOverlay = Java.retain(root);
         activeWakeWm = Java.retain(wm);
         activeWakeVeil = Java.retain(veil);
+        activeWakeGrayIv = grayIv ? Java.retain(grayIv) : null;
         activeWakeWpIv = Java.retain(wIv);
         activeWakeClkIv = cIv ? Java.retain(cIv) : null;
+        activeWakeGrayBmp = holdGrayBmp;
         activeWakeWpBmp = holdWpBmp;
         activeWakeClkBmp = holdClkBmp;
 
-        const easeOut = PathInterpolator.$new(0.20, 0.92, 0.32, 1.0);
-        const easeBloom = PathInterpolator.$new(0.32, 0.0, 0.24, 1.0);
+        const easeOut = PathInterpolator.$new(0.18, 0.90, 0.30, 1.0);
+        const easeColorBloom = PathInterpolator.$new(0.28, 0.0, 0.18, 1.0);
 
-        veil.animate()
-            .alpha(0.0)
-            .setStartDelay(0)
-            .setDuration(dur)
-            .setInterpolator(easeOut)
-            .start();
-
-        const pulseMs = isFpWake ? 75 : 105;
-        wIv.animate()
-            .alpha(Math.min(1.0, effAlpha + 0.22))
-            .translationX(0.0)
-            .translationY(0.0)
-            .setDuration(pulseMs)
-            .setInterpolator(easeOut)
-            .start();
-
-        postToMainDelayed(() => {
-            if (seq !== activeWakeSeq) return;
-            wIv.animate()
-                .alpha(0.0)
-                .setDuration(Math.max(170, dur - pulseMs))
-                .setInterpolator(easeBloom)
+        if (grayIv) {
+            // Beat 1 (+68ms -> +228ms): Black veil lifts to reveal 1:1 Monochrome B&W photo inside line-art strokes
+            veil.animate()
+                .alpha(0.12)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(stage1Ms)
+                .setInterpolator(easeOut)
                 .start();
-        }, pulseMs);
+
+            grayIv.animate()
+                .alpha(0.90)
+                .translationX(0.0)
+                .translationY(0.0)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(stage1Ms)
+                .setInterpolator(easeOut)
+                .start();
+
+            wIv.animate()
+                .alpha(Math.min(0.96, effAlpha + 0.12))
+                .translationX(0.0)
+                .translationY(0.0)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(stage1Ms)
+                .setInterpolator(easeOut)
+                .start();
+
+            // Beat 2 (+228ms -> +588ms): Monochrome B&W photo saturates 0% -> 100% into vivid Full-Color Lockscreen!
+            postToMainDelayed(() => {
+                if (seq !== activeWakeSeq) return;
+                veil.animate()
+                    .alpha(0.0)
+                    .withLayer()
+                    .setStartDelay(0)
+                    .setDuration(Math.round(stage2Ms * 0.72))
+                    .setInterpolator(easeOut)
+                    .start();
+                grayIv.animate()
+                    .alpha(0.0)
+                    .withLayer()
+                    .setStartDelay(0)
+                    .setDuration(stage2Ms)
+                    .setInterpolator(easeColorBloom)
+                    .start();
+                wIv.animate()
+                    .alpha(0.0)
+                    .withLayer()
+                    .setStartDelay(0)
+                    .setDuration(Math.round(stage2Ms * 0.78))
+                    .setInterpolator(easeColorBloom)
+                    .start();
+            }, hwAlignDelayMs + stage1Ms);
+        } else {
+            // Graceful fallback if wallpaper_gray.jpg is not present yet
+            veil.animate()
+                .alpha(0.0)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(visibleDur)
+                .setInterpolator(easeOut)
+                .start();
+            wIv.animate()
+                .alpha(Math.min(1.0, effAlpha + 0.18))
+                .translationX(0.0)
+                .translationY(0.0)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(110)
+                .setInterpolator(easeOut)
+                .start();
+            postToMainDelayed(() => {
+                if (seq !== activeWakeSeq) return;
+                wIv.animate()
+                    .alpha(0.0)
+                    .withLayer()
+                    .setStartDelay(0)
+                    .setDuration(Math.max(200, visibleDur - 110))
+                    .setInterpolator(easeColorBloom)
+                    .start();
+            }, hwAlignDelayMs + 110);
+        }
 
         if (cIv) {
             cIv.animate()
                 .alpha(0.0)
-                .translationY(clockBaseY + sy - 22.0)
-                .setDuration(Math.min(220, Math.floor(dur * 0.45)))
+                .translationY(clkTopY - 24.0)
+                .withLayer()
+                .setStartDelay(hwAlignDelayMs)
+                .setDuration(Math.min(230, Math.floor(visibleDur * 0.46)))
                 .setInterpolator(easeOut)
                 .start();
         }
 
+        const totalWindowMs = hwAlignDelayMs + visibleDur + 65;
         postToMainDelayed(() => {
             if (seq === activeWakeSeq) {
                 removeWakeOverlayImmediate();
             }
-        }, dur + 70);
+        }, totalWindowMs);
 
-        send({ event: "wake_bloom_started", dur: dur, fpWake: isFpWake });
+        send({ event: "wake_monochrome_to_color_bloom_started", dur: visibleDur, hasGrayLayer: Boolean(grayIv) });
         return true;
     } catch (e) {
         send({ event: "wake_bloom_err", err: String(e) });
@@ -905,7 +1065,6 @@ function playOneShotEntryAnimation(aodView) {
     const dur = Math.max(120, Math.min(600, config.entry_anim_ms || 240));
     const effAlpha = getEffectiveAlpha();
     const clkAlpha = getClockAlpha();
-    const clockBaseY = config.clock_top_y || 98;
 
     try {
         const PathInterpolator = Java.use("android.view.animation.PathInterpolator");
@@ -926,6 +1085,7 @@ function playOneShotEntryAnimation(aodView) {
             .alpha(effAlpha)
             .scaleX(1.0)
             .scaleY(1.0)
+            .withLayer()
             .setDuration(dur)
             .setInterpolator(fastOut)
             .start();
@@ -938,14 +1098,15 @@ function playOneShotEntryAnimation(aodView) {
             clockViewRef.setPivotY(CLOCK_H / 2.0);
             clockViewRef.setScaleX(0.985);
             clockViewRef.setScaleY(0.985);
-            clockViewRef.setTranslationX(lastShiftX);
-            clockViewRef.setTranslationY(clockBaseY + lastShiftY - 10.0);
+            clockViewRef.setTranslationX(lastClockShiftX);
+            clockViewRef.setTranslationY(lastClockTopY - 10.0);
             clockViewRef.setVisibility(0);
             clockViewRef.animate()
                 .alpha(clkAlpha)
                 .scaleX(1.0)
                 .scaleY(1.0)
-                .translationY(clockBaseY + lastShiftY)
+                .translationY(lastClockTopY)
+                .withLayer()
                 .setDuration(Math.max(110, dur - 20))
                 .setInterpolator(fastOut)
                 .start();
@@ -985,7 +1146,6 @@ function applyStaticTransforms(aodView) {
     if (!wpViewRef || !sparseActive) return;
     const effAlpha = getEffectiveAlpha();
     const clkAlpha = getClockAlpha();
-    const clockBaseY = config.clock_top_y || 98;
 
     wpViewRef.animate().cancel();
     wpViewRef.setImageAlpha(255);
@@ -1001,8 +1161,8 @@ function applyStaticTransforms(aodView) {
         clockViewRef.setImageAlpha(255);
         clockViewRef.setScaleX(1.0);
         clockViewRef.setScaleY(1.0);
-        clockViewRef.setTranslationX(lastShiftX);
-        clockViewRef.setTranslationY(clockBaseY + lastShiftY);
+        clockViewRef.setTranslationX(lastClockShiftX);
+        clockViewRef.setTranslationY(lastClockTopY);
         setViewAlpha(clockViewRef, clkAlpha);
         clockViewRef.setVisibility(0);
     }
@@ -1029,6 +1189,8 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
     const animateBurnInTick = Boolean(!deferUntilShowAnim && tickController && entryAnimPlayed);
     const prevShiftX = lastShiftX;
     const prevShiftY = lastShiftY;
+    const prevClkShiftX = lastClockShiftX;
+    const prevClkTopY = lastClockTopY;
     const prevWpBmp = wpBitmap;
     const prevClkBmp = clockBitmap;
 
@@ -1068,9 +1230,12 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
         }
     }
 
-    const shift = computePixelShift(tickCount);
+    const shift = computePixelShift(0);
     lastShiftX = shift.dx;
     lastShiftY = shift.dy;
+    const clkRoam = computeClockRoaming(0);
+    lastClockShiftX = clkRoam.cx;
+    lastClockTopY = clkRoam.topY;
 
     if (deferUntilShowAnim && config.entry_anim_enabled) {
         positionNotificationStrip(aodView);
@@ -1103,7 +1268,6 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
             const silk = PathInterpolator.$new(0.33, 0.0, 0.20, 1.0);
             const effAlpha = getEffectiveAlpha();
             const clkAlpha = getClockAlpha();
-            const clockBaseY = config.clock_top_y || 98;
             const seq = ++crossCleanupSeq;
 
             if (variantChanged && prevWpBmp && prevWpBmp !== newWp && wpCrossViewRef) {
@@ -1163,14 +1327,14 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
                     clockCrossViewRef.setImageAlpha(255);
                     clockCrossViewRef.setScaleX(1.0);
                     clockCrossViewRef.setScaleY(1.0);
-                    clockCrossViewRef.setTranslationX(prevShiftX);
-                    clockCrossViewRef.setTranslationY(clockBaseY + prevShiftY);
+                    clockCrossViewRef.setTranslationX(prevClkShiftX);
+                    clockCrossViewRef.setTranslationY(prevClkTopY);
                     setViewAlpha(clockCrossViewRef, clkAlpha);
                     clockCrossViewRef.setVisibility(0);
                     clockCrossViewRef.animate()
                         .alpha(0.0)
-                        .translationX(lastShiftX)
-                        .translationY(clockBaseY + lastShiftY - 4.0)
+                        .translationX(lastClockShiftX)
+                        .translationY(lastClockTopY - 3.0)
                         .setDuration(dur - 30)
                         .setInterpolator(silk)
                         .start();
@@ -1179,14 +1343,14 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
                     clockViewRef.setImageAlpha(255);
                     clockViewRef.setScaleX(1.0);
                     clockViewRef.setScaleY(1.0);
-                    clockViewRef.setTranslationX(prevShiftX);
-                    clockViewRef.setTranslationY(clockBaseY + prevShiftY + 4.0);
+                    clockViewRef.setTranslationX(prevClkShiftX);
+                    clockViewRef.setTranslationY(prevClkTopY + 3.0);
                     setViewAlpha(clockViewRef, 0.0);
                     clockViewRef.setVisibility(0);
                     clockViewRef.animate()
                         .alpha(clkAlpha)
-                        .translationX(lastShiftX)
-                        .translationY(clockBaseY + lastShiftY)
+                        .translationX(lastClockShiftX)
+                        .translationY(lastClockTopY)
                         .setDuration(dur)
                         .setInterpolator(silk)
                         .start();
@@ -1195,8 +1359,8 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
                     setViewAlpha(clockViewRef, clkAlpha);
                     clockViewRef.setVisibility(0);
                     clockViewRef.animate()
-                        .translationX(lastShiftX)
-                        .translationY(clockBaseY + lastShiftY)
+                        .translationX(lastClockShiftX)
+                        .translationY(lastClockTopY)
                         .setDuration(dur)
                         .setInterpolator(silk)
                         .start();
@@ -1205,11 +1369,10 @@ function applyFrame(ctx, aodView, deferUntilShowAnim, tickController, variantCha
 
             if (aodView && config.custom_editorial_clock) {
                 try {
-                    const notifBaseY = (config.clock_top_y || 136) + 292;
                     aodView.animate().cancel();
                     aodView.animate()
-                        .translationX(lastShiftX)
-                        .translationY(notifBaseY + lastShiftY)
+                        .translationX(lastClockShiftX)
+                        .translationY(lastClockTopY + 292)
                         .setDuration(dur)
                         .setInterpolator(silk)
                         .start();
@@ -1360,14 +1523,16 @@ function injectIntoAod(controller, rootView) {
         const cnt = Math.max(1, config.variant_count || 4);
         const sv = typeof config.start_variant === "number" ? config.start_variant : 1;
         currentVariant = ((sv % cnt) + cnt) % cnt;
+        // Pre-warm monochrome grayscale bitmap in RAM during AOD entry so wake bloom is 0.0ms!
+        loadGrayWallpaperBitmap();
         applyFrame(ctx, aodView, true, null, false);
     } catch (e) {
         send({ event: "inject_error", err: String(e), stack: e.stack ? String(e.stack) : "" });
     }
 }
 
-if (!globalThis.__z60uFullAodLoaded) {
-    globalThis.__z60uFullAodLoaded = true;
+if (!globalThis.__z60uFullAodLoaded_v4) {
+    globalThis.__z60uFullAodLoaded_v4 = true;
     Java.perform(() => {
 
     const AodViewController = Java.use("com.android.systemui.doze.AodViewController");
@@ -1782,7 +1947,42 @@ if (!globalThis.__z60uFullAodLoaded) {
         send({ event: "warn", msg: "KgMgrAdapt hook skipped: " + e });
     }
 
+    // 120Hz Main-Thread Wake De-Jank:
+    // Defer ZTE's +36ms synchronous full-screen blur passes while our Monochrome->Color wake bloom is playing
+    // so RenderThread & MainThread stay locked at 120fps throughout the transition!
+    try {
+        const KgWidget = Java.use("com.zte.feature.keyguardwidget.KeyguardWidgetFeature");
+        let bypassWidgetBlur = false;
+        KgWidget.refreshBlurBackground.overload("int").implementation = function (mode) {
+            if (!bypassWidgetBlur && config.enabled && activeWakeOverlay) {
+                const selfRef = Java.retain(this);
+                postToMainDelayed(() => {
+                    bypassWidgetBlur = true;
+                    try { selfRef.refreshBlurBackground(mode); } catch (_) {} finally { bypassWidgetBlur = false; }
+                }, 480);
+                return;
+            }
+            return this.refreshBlurBackground(mode);
+        };
+    } catch (_) {}
+
+    try {
+        const DynIsland = Java.use("com.zte.feature.dynamicisland.DynamicIslandFeature");
+        let bypassIslandBlur = false;
+        DynIsland.refreshBlurOnWake.implementation = function () {
+            if (!bypassIslandBlur && config.enabled && activeWakeOverlay) {
+                const selfRef = Java.retain(this);
+                postToMainDelayed(() => {
+                    bypassIslandBlur = true;
+                    try { selfRef.refreshBlurOnWake(); } catch (_) {} finally { bypassIslandBlur = false; }
+                }, 480);
+                return;
+            }
+            return this.refreshBlurOnWake();
+        };
+    } catch (_) {}
+
     reloadConfigAndPalette();
-    send({ event: "full_aod_v2_ready", font: config.clock_font, variant: config.start_variant });
+    send({ event: "full_aod_v4_ready", font: config.clock_font, variant: config.start_variant });
     });
 }

@@ -424,6 +424,38 @@ public class OnnxLineArtEngine {
         return new BuildResult(previewBmp, mainLitPct, mainLumaPct, computeClockPreviewColor(cp), System.currentTimeMillis() - t0);
     }
 
+    /**
+     * Exports a 1:1 1116x2480 Rec.709 monochrome grayscale JPEG (wallpaper_gray.jpg) so waking from AOD
+     * blends (Y,Y,Y) -> live Full-Color Lockscreen (R,G,B) with true 0% -> 100% saturation bloom at 120fps!
+     */
+    public static void exportGrayscaleWallpaperJpg(Bitmap srcWp, File dstJpg) {
+        if (srcWp == null || srcWp.isRecycled() || dstJpg == null) return;
+        try {
+            Bitmap wp = (srcWp.getWidth() == W && srcWp.getHeight() == H)
+                    ? srcWp : Bitmap.createScaledBitmap(srcWp, W, H, true);
+            int[] px = new int[W * H];
+            wp.getPixels(px, 0, W, 0, 0, W, H);
+            if (wp != srcWp) wp.recycle();
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                int r = (c >> 16) & 0xff;
+                int g = (c >> 8) & 0xff;
+                int b = c & 0xff;
+                // Slight natural contrast curve on Rec.709 luminance so monochrome shadows match OLED line-art
+                int y = (218 * r + 732 * g + 74 * b) >> 10;
+                y = Math.max(0, Math.min(255, (int) (Math.pow(y / 255.0, 1.06) * 250.0)));
+                px[i] = 0xff000000 | (y << 16) | (y << 8) | y;
+            }
+            Bitmap grayBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+            grayBmp.setPixels(px, 0, W, 0, 0, W, H);
+            try (FileOutputStream fos = new FileOutputStream(dstJpg)) {
+                grayBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+                fos.flush();
+            }
+            grayBmp.recycle();
+        } catch (Throwable ignored) {}
+    }
+
     private static void evalStyleColor(int x, int y, float phase, ColorParams cp, int origRgb24, float[] outRgb, float[] hsvTmp) {
         if (cp.styleMode == STYLE_ORIG_PASTEL) {
             outRgb[0] = ((origRgb24 >> 16) & 0xff) / 255f;
@@ -511,12 +543,13 @@ public class OnnxLineArtEngine {
                 };
                 break;
             case STYLE_CHAMPAGNE:
+                // Pure Achromatic Monochrome Silver-White Sketch (0% color saturation -> ideal for Monochrome -> Color Lockscreen bloom!)
                 stops = new float[][]{
-                        {0.99f, 0.95f, 0.90f},
-                        {0.96f, 0.90f, 0.82f},
-                        {0.93f, 0.84f, 0.73f},
-                        {0.90f, 0.79f, 0.66f},
-                        {0.88f, 0.76f, 0.62f}
+                        {0.99f, 0.99f, 1.00f},
+                        {0.94f, 0.95f, 0.97f},
+                        {0.89f, 0.90f, 0.93f},
+                        {0.84f, 0.86f, 0.89f},
+                        {0.80f, 0.82f, 0.86f}
                 };
                 break;
             case STYLE_ONELASTKISS:

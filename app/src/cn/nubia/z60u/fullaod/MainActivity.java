@@ -11,6 +11,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Insets;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -82,7 +84,7 @@ public class MainActivity extends Activity {
 
     private static final String[] STYLE_NAMES = {
             "彩铅棱镜", "原画粉彩", "赛博霓虹", "落日熔金",
-            "极光薄荷", "樱花暮雪", "香槟鎏金", "自定义"
+            "极光薄荷", "樱花暮雪", "水墨无色", "自定义"
     };
     private static final String[] VARIANT_NAMES = {"精细", "均衡", "手绘", "轻描"};
     private static final String IDLE_HINT = "更换手机壁纸后点击提取";
@@ -94,7 +96,7 @@ public class MainActivity extends Activity {
             {0xFFFFE08A, 0xFFFF8E6E, 0xFFD17AC4}, // Sunset Gold
             {0xFF8AF7D4, 0xFF56CFFF, 0xFF94A6FF}, // Aurora Mint
             {0xFFFFEBF2, 0xFFFFA6C6, 0xFFD4B0FF}, // Sakura Mist
-            {0xFFFAF0E4, 0xFFEACBA6, 0xFFDCA878}, // Champagne
+            {0xFFF8F9FC, 0xFFD6DAE2, 0xFFAAB0BC}, // Monochrome Silver-White Sketch
             {0xFFFF7EB3, 0xFF8CE8FF, 0xFFB5FF9E}  // Custom
     };
 
@@ -1198,6 +1200,7 @@ public class MainActivity extends Activity {
         fullClockView.animate().cancel();
 
         if (!animate) {
+            if (ivFullWp != null) ivFullWp.clearColorFilter();
             if (showOriginal) {
                 fullBlackVeil.setAlpha(0f);
                 ivFullAod.setAlpha(0f);
@@ -1230,6 +1233,7 @@ public class MainActivity extends Activity {
                 transitionFullscreenMode(false, false);
                 return;
             }
+            if (ivFullWp != null) ivFullWp.clearColorFilter();
             PathInterpolator fastOut = new PathInterpolator(0.08f, 0.96f, 0.22f, 1.0f);
             fullBlackVeil.setAlpha(0.75f);
             fullBlackVeil.animate().alpha(1f).setDuration(140).setInterpolator(fastOut).start();
@@ -1245,21 +1249,39 @@ public class MainActivity extends Activity {
             fullClockView.setTranslationY(-dp(4));
             fullClockView.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(220).setInterpolator(fastOut).start();
         } else {
-            // 1:1 AOD -> Original Wallpaper (580ms Sunlight Bloom Dissolve!)
+            // 1:1 AOD -> Monochrome B&W -> Full-Color Original Wallpaper (2-Stage Saturation Bloom!)
             if (!exitBloomOn) {
                 transitionFullscreenMode(true, false);
                 return;
             }
-            PathInterpolator easeOut = new PathInterpolator(0.20f, 0.92f, 0.32f, 1.0f);
-            PathInterpolator easeBloom = new PathInterpolator(0.32f, 0.0f, 0.24f, 1.0f);
+            PathInterpolator easeOut = new PathInterpolator(0.18f, 0.90f, 0.30f, 1.0f);
+            PathInterpolator easeBloom = new PathInterpolator(0.28f, 0.0f, 0.18f, 1.0f);
 
-            fullBlackVeil.animate().alpha(0f).setStartDelay(30).setDuration(550).setInterpolator(easeOut).start();
-            ivFullAod.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(110).setInterpolator(easeOut).start();
+            if (ivFullWp != null) {
+                final ColorMatrix cm = new ColorMatrix();
+                cm.setSaturation(0f);
+                ivFullWp.setColorFilter(new ColorMatrixColorFilter(cm));
+                ValueAnimator satAnim = ValueAnimator.ofFloat(0f, 1f);
+                satAnim.setStartDelay(160);
+                satAnim.setDuration(380);
+                satAnim.setInterpolator(easeBloom);
+                satAnim.addUpdateListener(va -> {
+                    if (token != fsAnimToken || ivFullWp == null) return;
+                    float s = (Float) va.getAnimatedValue();
+                    cm.setSaturation(s);
+                    ivFullWp.setColorFilter(new ColorMatrixColorFilter(cm));
+                });
+                satAnim.start();
+            }
+
+            fullBlackVeil.animate().alpha(0.10f).setStartDelay(0).setDuration(165).setInterpolator(easeOut).start();
+            ivFullAod.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(easeOut).start();
             mainHandler.postDelayed(() -> {
                 if (token != fsAnimToken) return;
-                ivFullAod.animate().alpha(0f).setDuration(470).setInterpolator(easeBloom).start();
-            }, 110);
-            fullClockView.animate().alpha(0f).translationY(-dp(8)).setDuration(240).setInterpolator(easeOut).start();
+                fullBlackVeil.animate().alpha(0f).setDuration(270).setInterpolator(easeOut).start();
+                ivFullAod.animate().alpha(0f).setDuration(340).setInterpolator(easeBloom).start();
+            }, 160);
+            fullClockView.animate().alpha(0f).translationY(-dp(8)).setDuration(230).setInterpolator(easeOut).start();
         }
     }
 
@@ -1355,6 +1377,10 @@ public class MainActivity extends Activity {
             try {
                 File stageDir = new File(getFilesDir(), "stage");
                 OnnxLineArtEngine.exportAllVariantsFromCache(cache, cp, selectedVariantIdx, stageDir);
+                File grayFile = new File(stageDir, "wallpaper_gray.jpg");
+                if (cachedSrcWp != null && (!grayFile.exists() || !new File(CACHE_DIR, "wallpaper_gray.jpg").exists())) {
+                    OnnxLineArtEngine.exportGrayscaleWallpaperJpg(cachedSrcWp, grayFile);
+                }
                 if (seq != deploySeq) return;
 
                 writeAndMakeWorldReadableConfig(stageDir);
@@ -1386,6 +1412,9 @@ public class MainActivity extends Activity {
 
                 File stageDir = new File(getFilesDir(), "stage");
                 OnnxLineArtEngine.BuildResult res = OnnxLineArtEngine.exportAllVariantsFromCache(newCache, cp, selectedVariantIdx, stageDir);
+                if (cachedSrcWp != null) {
+                    OnnxLineArtEngine.exportGrayscaleWallpaperJpg(cachedSrcWp, new File(stageDir, "wallpaper_gray.jpg"));
+                }
                 writeAndMakeWorldReadableConfig(stageDir);
                 boolean ok = deployStageDirToSystem(stageDir);
                 if (seq != deploySeq) return;
@@ -1499,6 +1528,7 @@ public class MainActivity extends Activity {
 
                 File stageDir = new File(getFilesDir(), "stage");
                 OnnxLineArtEngine.BuildResult res = OnnxLineArtEngine.exportAllVariantsFromCache(newCache, cp, selectedVariantIdx, stageDir);
+                OnnxLineArtEngine.exportGrayscaleWallpaperJpg(wpBmp, new File(stageDir, "wallpaper_gray.jpg"));
                 writeAndMakeWorldReadableConfig(stageDir);
                 if (!deployStageDirToSystem(stageDir)) {
                     throw new RuntimeException("写入系统缓存失败");
@@ -1687,7 +1717,7 @@ public class MainActivity extends Activity {
             float pad = dp(12);
             float barH = dp(12);
             float top = (h - barH) / 2f;
-            int cLo = Color.HSVToColor(new float[]{activeHue, 0.08f, 1f});
+            int cLo = Color.HSVToColor(new float[]{activeHue, 0.0f, 1f});
             int cHi = Color.HSVToColor(new float[]{activeHue, 0.92f, 1f});
             track.set(pad, top, w - pad, top + barH);
             p.setStyle(Paint.Style.FILL);
@@ -1695,7 +1725,7 @@ public class MainActivity extends Activity {
             canvas.drawRoundRect(track, barH / 2f, barH / 2f, p);
             p.setShader(null);
 
-            float u = (sat - 0.08f) / (0.92f - 0.08f);
+            float u = sat / 0.92f;
             float cx = pad + Math.max(0f, Math.min(1f, u)) * Math.max(1f, w - 2 * pad);
             float cy = h / 2f;
             p.setColor(0xFFFFFFFF);
@@ -1713,7 +1743,7 @@ public class MainActivity extends Activity {
                 }
                 float pad = dp(12);
                 float u = Math.max(0f, Math.min(1f, (ev.getX() - pad) / Math.max(1f, getWidth() - 2 * pad)));
-                sat = 0.08f + u * (0.92f - 0.08f);
+                sat = u * 0.92f;
                 invalidate();
                 boolean done = (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL);
                 if (cb != null) cb.onValue(sat, done);
@@ -2388,10 +2418,14 @@ public class MainActivity extends Activity {
         o.put("clock_font", fontPath);
         o.put("clock_size_px", clockSize);
         o.put("clock_top_y", 98);
+        o.put("clock_roam_max_x", burnInProtOn ? 44 : 0);
+        o.put("clock_roam_min_y", burnInProtOn ? 86 : 98);
+        o.put("clock_roam_max_y", burnInProtOn ? 266 : 98);
+        o.put("aod_fp_wake_to_lockscreen", true);
         o.put("entry_anim_enabled", entryAnimOn);
         o.put("entry_anim_ms", 240);
         o.put("exit_anim_enabled", exitBloomOn);
-        o.put("exit_anim_ms", 580);
+        o.put("exit_anim_ms", 540);
         o.put("variant_auto_rotate", autoVariantOn);
         o.put("start_variant", selectedVariantIdx);
         o.put("variant_count", 4);

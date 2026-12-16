@@ -86,6 +86,7 @@ public class RootBridgeServer {
                 resp = runSh(
                         "mkdir -p " + CACHE_DIR + " " + MOD_DIR + "/variants && " +
                         "cp -f '" + stage + "'/variant_*.png " + CACHE_DIR + "/ && " +
+                        "if [ -f '" + stage + "'/wallpaper_gray.jpg ]; then cp -f '" + stage + "'/wallpaper_gray.jpg " + CACHE_DIR + "/ && cp -f '" + stage + "'/wallpaper_gray.jpg " + MOD_DIR + "/variants/; fi && " +
                         "cp -f '" + stage + "'/palette.json '" + stage + "'/variant_tile_rgb.json '" + stage + "'/config.json " + CACHE_DIR + "/ && " +
                         "cp -f '" + stage + "'/variant_*.png '" + stage + "'/palette.json '" + stage + "'/variant_tile_rgb.json " + MOD_DIR + "/variants/ && " +
                         "cp -f '" + stage + "'/config.json " + MOD_DIR + "/config.json && " +

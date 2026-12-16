@@ -21,7 +21,7 @@ fi
 
 chmod 755 "$STAGE/bin/frida-inject" "$STAGE/"*.sh
 
-OUT_ZIP="$ROOT/z60u-full-aod-ksu-v1.6.0.zip"
+OUT_ZIP="$ROOT/z60u-full-aod-ksu-v1.7.0.zip"
 rm -f "$OUT_ZIP"
 (
   cd "$STAGE"
